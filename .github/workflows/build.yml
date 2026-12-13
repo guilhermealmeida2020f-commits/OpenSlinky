@@ -1,0 +1,56 @@
+name: build
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Conferir ferramentas
+        run: |
+          $env:PATH = "C:\Program Files\LLVM\bin;$env:PATH"
+          foreach ($t in 'clang','clang-cl','lld-link','llvm-lib','llvm-rc','llvm-mt','llvm-dlltool','cmake','ninja') {
+            $c = Get-Command $t -ErrorAction SilentlyContinue
+            if (-not $c) { throw "Ferramenta ausente: $t" }
+            "$t -> $($c.Source)"
+          }
+          "C:\Program Files\LLVM\bin" | Out-File -Append $env:GITHUB_PATH
+
+      - name: Compilar DLL
+        run: |
+          cmake -S . -B build -G Ninja "-DCMAKE_TOOLCHAIN_FILE=cmake/toolchain-windows-clang-cl.cmake"
+          if ($LASTEXITCODE) { exit 1 }
+          cmake --build build
+          if ($LASTEXITCODE) { exit 1 }
+
+      - name: Compilar injetor (MinGW)
+        run: |
+          $env:PATH = "C:\mingw64\bin;$env:PATH"
+          cmake -S injector -B build-inj -G Ninja "-DCMAKE_CXX_COMPILER=C:/mingw64/bin/g++.exe" -DCMAKE_BUILD_TYPE=Release
+          if ($LASTEXITCODE) { exit 1 }
+          cmake --build build-inj
+          if ($LASTEXITCODE) { exit 1 }
+
+      - name: Juntar arquivos
+        run: |
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item build/slinky.dll, build-inj/slinky-inject.exe dist
+          Get-FileHash dist/* -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } |
+            Tee-Object -FilePath dist/SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openslinky-windows
+          path: dist/
+          if-no-files-found: error
